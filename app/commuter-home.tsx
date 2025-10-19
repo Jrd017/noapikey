@@ -1,4 +1,5 @@
+import CommuterHome from './Components/CommuterHome';
 
-export default function CommuterWelcome() {
+export default function CommuterHomePage() {
   return <CommuterHome />;
 }

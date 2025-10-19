@@ -60,15 +60,15 @@ export default function LoginScreen() {
           userData = driverDoc.data();
           
           // Check if driver is approved
-          if (!userData.isApproved) {
-            await auth.signOut();
-            Alert.alert(
-              'Account Pending Approval',
-              'Your driver account is waiting for approval. Please contact support.'
-            );
-            setLoading(false);
-            return;
-          }
+          //if (!userData.isApproved) {
+            //await auth.signOut();
+            //Alert.alert(
+              //'Account Pending Approval',
+              //'Your driver account is waiting for approval. Please contact support.'
+            //);
+            //setLoading(false);
+            //return;
+          //}
         }
       }
 
@@ -85,12 +85,12 @@ export default function LoginScreen() {
 
       // Login successful - navigate based on role
       if (userRole === 'commuter') {
-        // TODO: Navigate to commuter dashboard
-        //router.push('/commuter-home');
+  
+        router.push('/commuter-home');
         console.log('Navigate to commuter home');
       } else {
-        // TODO: Navigate to driver dashboard
-        //router.push('/driver-home');
+    
+        router.push('/driver-home');
         console.log('Navigate to driver home');
       }
 
