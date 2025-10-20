@@ -5,6 +5,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
+  ScrollView,
   StatusBar,
   StyleSheet,
   Text,
@@ -88,12 +90,14 @@ export default function CommuterHome() {
 
   const loadRoutes = async () => {
     try {
-      const routesCollection = collection(db, 'routes');
+      const routesCollection = collection(db, 'route');
       const routesSnapshot = await getDocs(routesCollection);
       const routesData: Route[] = routesSnapshot.docs.map(doc => ({
         id: doc.id,
-        ...doc.data()
-      })) as Route[];
+        name: doc.data().name || doc.id,
+        color: doc.data().color || '#1E1E1E'
+      }));
+      console.log('Routes loaded:', routesData);
       setRoutes(routesData);
       if (routesData.length > 0) {
         setSelectedRoute(routesData[0]);
@@ -112,10 +116,17 @@ export default function CommuterHome() {
         orderBy('order', 'asc')
       );
       const stationsSnapshot = await getDocs(stationsQuery);
-      const stationsData: Station[] = stationsSnapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as Station[];
+      const stationsData: Station[] = stationsSnapshot.docs.map(doc => {
+        const data = doc.data();
+        return {
+          id: doc.id,
+          name: data.name,
+          coordinates: data.Coordinates || data.coordinates,
+          order: data.order,
+          routeId: data.routeId
+        };
+      }) as Station[];
+      console.log('Stations loaded:', stationsData);
       setStations(stationsData);
     } catch (error) {
       console.error('Error loading stations:', error);
@@ -131,10 +142,17 @@ export default function CommuterHome() {
       );
 
       const unsubscribe = onSnapshot(busesQuery, snapshot => {
-        const busesData: Bus[] = snapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        })) as Bus[];
+        const busesData: Bus[] = snapshot.docs.map(doc => {
+          const data = doc.data();
+          return {
+            id: doc.id,
+            currentLocation: data.currentLocation || data.CurrentLocation,
+            nextStationId: data.nextStationId,
+            routeId: data.routeId,
+            isActive: data.isActive
+          };
+        }) as Bus[];
+        console.log('Active buses loaded:', busesData);
         setActiveBuses(busesData);
       });
 
@@ -198,41 +216,7 @@ export default function CommuterHome() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor="#E4E2DD" />
-
-      <View style={styles.dropdownContainer}>
-        <TouchableOpacity
-          style={styles.dropdownButton}
-          onPress={() => setDropdownVisible(!dropdownVisible)}
-        >
-          <Text style={styles.dropdownButtonText}>
-            {selectedRoute?.name || 'Select Route'}
-          </Text>
-          <Text style={styles.dropdownArrow}>{dropdownVisible ? '▲' : '▼'}</Text>
-        </TouchableOpacity>
-
-        {dropdownVisible && (
-          <View style={styles.dropdownMenu}>
-            {routes.map(route => (
-              <TouchableOpacity
-                key={route.id}
-                style={[
-                  styles.dropdownItem,
-                  selectedRoute?.id === route.id && styles.dropdownItemActive
-                ]}
-                onPress={() => handleRouteSelect(route)}
-              >
-                <Text style={[
-                  styles.dropdownItemText,
-                  selectedRoute?.id === route.id && styles.dropdownItemTextActive
-                ]}>
-                  {route.name}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        )}
-      </View>
+      <StatusBar barStyle="dark-content" backgroundColor="transparent" translucent />
 
       <MapView
         ref={mapRef}
@@ -244,7 +228,7 @@ export default function CommuterHome() {
           longitudeDelta: 0.0421,
         }}
       >
-        {stations.length > 0 && selectedRoute && (
+        {stations.length > 0 && selectedRoute && stations.every(s => s.coordinates) && (
           <Polyline
             coordinates={stations.map(s => s.coordinates)}
             strokeColor={selectedRoute.color}
@@ -274,31 +258,80 @@ export default function CommuterHome() {
         ))}
       </MapView>
 
-      <View style={styles.bottomBar}>
-        <TouchableOpacity style={styles.homeButton}>
-          <Text style={styles.buttonIcon}>🏠</Text>
-          <Text style={styles.buttonLabel}>Home</Text>
-        </TouchableOpacity>
+      <View style={styles.topOverlay}>
+        <View style={styles.dropdownContainer}>
+          <TouchableOpacity
+            style={styles.dropdownButton}
+            onPress={() => setDropdownVisible(!dropdownVisible)}
+          >
+            <Text style={styles.dropdownButtonText}>
+              {selectedRoute?.name || 'Select Route'}
+            </Text>
+            <Text style={styles.dropdownArrow}>{dropdownVisible ? '▲' : '▼'}</Text>
+          </TouchableOpacity>
 
-        <TouchableOpacity
-          style={styles.locateButton}
-          onPress={handleLocateStation}
-          disabled={loading}
-        >
-          {loading ? (
-            <ActivityIndicator color="#FFFFFF" size="small" />
-          ) : (
-            <>
-              <Text style={styles.buttonIcon}>📍</Text>
-              <Text style={styles.buttonLabel}>Locate Station</Text>
-            </>
+          {dropdownVisible && (
+            <ScrollView style={styles.dropdownMenu} scrollEnabled={false}>
+              {routes.map((route, index) => (
+                <TouchableOpacity
+                  key={route.id}
+                  style={[
+                    styles.dropdownItem,
+                    selectedRoute?.id === route.id && styles.dropdownItemActive,
+                    index === routes.length - 1 && styles.dropdownItemLast
+                  ]}
+                  onPress={() => handleRouteSelect(route)}
+                >
+                  <Text style={[
+                    styles.dropdownItemText,
+                    selectedRoute?.id === route.id && styles.dropdownItemTextActive
+                  ]}>
+                    {route.name}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
           )}
-        </TouchableOpacity>
+        </View>
+      </View>
 
-        <TouchableOpacity style={styles.profileButton}>
-          <Text style={styles.buttonIcon}>👤</Text>
-          <Text style={styles.buttonLabel}>Profile</Text>
-        </TouchableOpacity>
+      <View style={styles.bottomOverlay}>
+        <View style={styles.floatingButtonContainer}>
+          <TouchableOpacity style={styles.floatingButton} activeOpacity={0.8}>
+            <Image
+              source={require('../../assets/images/RUTA PH Images/Home_ICON.png')}
+              style={styles.buttonIcon}
+            />
+            <Text style={styles.buttonLabel}>Home</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.floatingButton, styles.centerButton]}
+            onPress={handleLocateStation}
+            disabled={loading}
+            activeOpacity={0.8}
+          >
+            {loading ? (
+              <ActivityIndicator color="#FFFFFF" size="small" />
+            ) : (
+              <>
+                <Image
+                  source={require('../../assets/images/RUTA PH Images/Pin_ICON.png')}
+                  style={styles.buttonIcon}
+                />
+                <Text style={styles.buttonLabel}>Locate Station</Text>
+              </>
+            )}
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.floatingButton} activeOpacity={0.8}>
+            <Image
+              source={require('../../assets/images/RUTA PH Images/Profile_ICON.png')}
+              style={styles.buttonIcon}
+            />
+            <Text style={styles.buttonLabel}>Profile</Text>
+          </TouchableOpacity>
+        </View>
       </View>
     </SafeAreaView>
   );
@@ -307,12 +340,24 @@ export default function CommuterHome() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#E4E2DD',
+    backgroundColor: '#000000',
+  },
+  map: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  topOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 100,
+    pointerEvents: 'box-none',
   },
   dropdownContainer: {
     paddingHorizontal: 16,
     paddingVertical: 12,
-    zIndex: 10,
+    zIndex: 100,
+    pointerEvents: 'auto',
   },
   dropdownButton: {
     backgroundColor: '#FFFFFF',
@@ -324,6 +369,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 2,
     borderColor: '#9B59B6',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 4,
+    elevation: 5,
   },
   dropdownButtonText: {
     fontSize: 16,
@@ -335,25 +385,27 @@ const styles = StyleSheet.create({
     color: '#9B59B6',
   },
   dropdownMenu: {
-    position: 'absolute',
-    top: 56,
-    left: 16,
-    right: 16,
+    marginTop: 8,
+    marginHorizontal: 0,
     backgroundColor: '#FFFFFF',
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#E4E2DD',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.15,
+    shadowOpacity: 0.25,
     shadowRadius: 8,
-    elevation: 5,
+    elevation: 10,
+    zIndex: 1000,
   },
   dropdownItem: {
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#E4E2DD',
+  },
+  dropdownItemLast: {
+    borderBottomWidth: 0,
   },
   dropdownItemActive: {
     backgroundColor: '#F0E5FF',
@@ -366,8 +418,48 @@ const styles = StyleSheet.create({
     color: '#9B59B6',
     fontWeight: '600',
   },
-  map: {
+  bottomOverlay: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
+  },
+  floatingButtonContainer: {
+    flexDirection: 'row',
+    backgroundColor: '#1E1E1E',
+    paddingVertical: 16,
+    paddingHorizontal: 16,
+    justifyContent: 'space-around',
+    alignItems: 'center',
+    marginHorizontal: 16,
+    marginBottom: 16,
+    borderRadius: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 8,
+  },
+  floatingButton: {
+    alignItems: 'center',
+    justifyContent: 'center',
     flex: 1,
+    paddingVertical: 8,
+  },
+  centerButton: {
+    paddingHorizontal: 12,
+  },
+  buttonIcon: {
+    width: 28,
+    height: 28,
+    marginBottom: 6,
+    resizeMode: 'contain',
+  },
+  buttonLabel: {
+    fontSize: 12,
+    color: '#FFFFFF',
+    fontWeight: '600',
   },
   busMarker: {
     width: 40,
@@ -381,34 +473,5 @@ const styles = StyleSheet.create({
   },
   busMarkerText: {
     fontSize: 20,
-  },
-  bottomBar: {
-    flexDirection: 'row',
-    backgroundColor: '#1E1E1E',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    justifyContent: 'space-around',
-    alignItems: 'center',
-  },
-  homeButton: {
-    alignItems: 'center',
-    flex: 1,
-  },
-  locateButton: {
-    alignItems: 'center',
-    flex: 1,
-  },
-  profileButton: {
-    alignItems: 'center',
-    flex: 1,
-  },
-  buttonIcon: {
-    fontSize: 24,
-    marginBottom: 4,
-  },
-  buttonLabel: {
-    fontSize: 12,
-    color: '#FFFFFF',
-    fontWeight: '600',
   },
 });
