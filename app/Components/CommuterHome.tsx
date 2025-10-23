@@ -6,6 +6,7 @@ import {
   ActivityIndicator,
   Alert,
   Image,
+  Modal,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -19,6 +20,12 @@ import { db } from '../../firebase/firebaseConfig';
 
 // Add your Google Maps API key here
 const GOOGLE_MAPS_API_KEY = 'AIzaSyC6g_Ol7V-4katHGzm7TTgYXbOZqCcGgdE';
+
+// Test location in Manila
+const TEST_LOCATION = {
+  latitude: 14.5518,
+  longitude: 121.0484
+};
 
 interface Route {
   id: string;
@@ -68,7 +75,10 @@ export default function CommuterHome() {
   const [apiCallCount, setApiCallCount] = useState(0);
   const [stationsRoutePolyline, setStationsRoutePolyline] = useState<Coordinate[]>([]);
   const [loadingRoute, setLoadingRoute] = useState(false);
-  const MAX_API_CALLS_PER_SESSION = 50; // Increased for route segments
+  const [usingTestLocation, setUsingTestLocation] = useState(false);
+  const [showStationModal, setShowStationModal] = useState(false);
+  const [nearestStationInfo, setNearestStationInfo] = useState<{name: string, distance: number} | null>(null);
+  const MAX_API_CALLS_PER_SESSION = 50;
 
   useEffect(() => {
     loadRoutes();
@@ -85,7 +95,6 @@ export default function CommuterHome() {
     }
   }, [selectedRoute]);
 
-  // Fetch route polyline when stations are loaded
   useEffect(() => {
     if (stations.length > 1) {
       fetchCompleteRoute();
@@ -103,13 +112,64 @@ export default function CommuterHome() {
           latitude: location.coords.latitude,
           longitude: location.coords.longitude
         };
-        setUserLocation(userCoords);
-        console.log('User location:', userCoords);
+        
+        // Check if user is far from Manila (more than 100km)
+        const distanceFromManila = getDistance(userCoords, TEST_LOCATION);
+        
+        if (distanceFromManila > 100000) {
+          Alert.alert(
+            'Location Warning',
+            'You seem to be far from Manila. Would you like to use a test location in Manila instead?',
+            [
+              {
+                text: 'Use Test Location',
+                onPress: () => {
+                  setUserLocation(TEST_LOCATION);
+                  setUsingTestLocation(true);
+                  console.log('Using test location:', TEST_LOCATION);
+                }
+              },
+              {
+                text: 'Use My Location',
+                onPress: () => {
+                  setUserLocation(userCoords);
+                  setUsingTestLocation(false);
+                  console.log('User location:', userCoords);
+                }
+              }
+            ]
+          );
+        } else {
+          setUserLocation(userCoords);
+          console.log('User location:', userCoords);
+        }
       } else {
         Alert.alert('Permission Denied', 'Location permission is required');
       }
     } catch (error) {
       console.error('Location error:', error);
+    }
+  };
+
+  const toggleTestLocation = () => {
+    if (usingTestLocation) {
+      // Switch back to real location
+      requestLocationPermission();
+      setUsingTestLocation(false);
+    } else {
+      // Use test location
+      setUserLocation(TEST_LOCATION);
+      setUsingTestLocation(true);
+      
+      // Center map on test location
+      mapRef.current?.animateToRegion({
+        latitude: TEST_LOCATION.latitude,
+        longitude: TEST_LOCATION.longitude,
+        latitudeDelta: 0.05,
+        longitudeDelta: 0.05,
+      }, 1000);
+      
+      Alert.alert('Test Location', 'Now using test location in Manila');
     }
   };
 
@@ -235,16 +295,13 @@ export default function CommuterHome() {
     destination: Coordinate,
     mode: 'driving' | 'walking' = 'walking'
   ): Promise<Coordinate[]> => {
-    // Create cache key from coordinates
     const cacheKey = `${mode}-${origin.latitude.toFixed(6)},${origin.longitude.toFixed(6)}-${destination.latitude.toFixed(6)},${destination.longitude.toFixed(6)}`;
     
-    // Check if route is already cached
     if (routeCache.has(cacheKey)) {
       console.log('Using cached route');
       return routeCache.get(cacheKey)!;
     }
 
-    // Check API call limit
     if (apiCallCount >= MAX_API_CALLS_PER_SESSION) {
       console.warn('API call limit reached');
       return [origin, destination];
@@ -264,7 +321,6 @@ export default function CommuterHome() {
         const encodedPolyline = data.routes[0].overview_polyline.points;
         const decodedRoute = decodePolyline(encodedPolyline);
         
-        // Cache the route
         setRouteCache(prev => new Map(prev).set(cacheKey, decodedRoute));
         setApiCallCount(prev => prev + 1);
         
@@ -273,7 +329,6 @@ export default function CommuterHome() {
       } else {
         console.error('Directions API error:', data.status, data.error_message);
         
-        // If ZERO_RESULTS, likely user is too far away
         if (data.status === 'ZERO_RESULTS') {
           console.warn('No route found between points - likely too far apart');
         }
@@ -295,28 +350,24 @@ export default function CommuterHome() {
     try {
       const allCoordinates: Coordinate[] = [];
 
-      // Fetch routes between consecutive stations
       for (let i = 0; i < stations.length - 1; i++) {
         const origin = stations[i].coordinates;
         const destination = stations[i + 1].coordinates;
 
         const segmentRoute = await getDirectionsRoute(origin, destination, 'driving');
         
-        // Add segment coordinates (avoid duplicating connection points)
         if (i === 0) {
           allCoordinates.push(...segmentRoute);
         } else {
           allCoordinates.push(...segmentRoute.slice(1));
         }
 
-        // Small delay to avoid rate limiting
         await new Promise(resolve => setTimeout(resolve, 100));
       }
 
       setStationsRoutePolyline(allCoordinates);
       console.log(`Complete route fetched: ${allCoordinates.length} points`);
 
-      // Fit map to show all stations
       if (mapRef.current && allCoordinates.length > 0) {
         mapRef.current.fitToCoordinates(allCoordinates, {
           edgePadding: { top: 100, right: 50, bottom: 100, left: 50 },
@@ -325,7 +376,6 @@ export default function CommuterHome() {
       }
     } catch (error) {
       console.error('Error fetching complete route:', error);
-      // Fallback to straight lines
       setStationsRoutePolyline(stations.map(s => s.coordinates));
     } finally {
       setLoadingRoute(false);
@@ -347,9 +397,7 @@ export default function CommuterHome() {
       console.log('Finding nearest station from:', userLocation);
 
       for (const station of stations) {
-        console.log('Checking station:', station.name, station.coordinates);
         const distance = getDistance(userLocation, station.coordinates);
-        console.log('Distance:', distance, 'meters');
         
         if (distance < minDistance) {
           minDistance = distance;
@@ -365,7 +413,6 @@ export default function CommuterHome() {
 
         console.log('Nearest station found:', name, nearestStation.coordinates);
 
-        // Get directions route (with caching)
         const routeCoordinates = await getDirectionsRoute(
           userLocation,
           nearestStation.coordinates,
@@ -374,7 +421,6 @@ export default function CommuterHome() {
         
         setUserToStationRoute(routeCoordinates);
 
-        // Animate map to show the route
         mapRef.current?.fitToCoordinates(
           [userLocation, nearestStation.coordinates],
           {
@@ -383,11 +429,14 @@ export default function CommuterHome() {
           }
         );
 
-        Alert.alert(
-          'Nearest Station',
-          `${name}\nDistance: ${Math.round(minDistance)} meters (${(minDistance / 1000).toFixed(2)} km)\n\nAPI Calls: ${apiCallCount}/${MAX_API_CALLS_PER_SESSION}`,
-          [{ text: 'OK' }]
-        );
+        console.log(`API Calls: ${apiCallCount}/${MAX_API_CALLS_PER_SESSION}`);
+        
+        // Store station info and show custom modal
+        setNearestStationInfo({
+          name,
+          distance: minDistance
+        });
+        setShowStationModal(true);
       }
     } catch (error) {
       console.error('Error locating station:', error);
@@ -417,7 +466,6 @@ export default function CommuterHome() {
           longitudeDelta: 0.0421,
         }}
       >
-        {/* Bus route polyline (follows roads) */}
         {stationsRoutePolyline.length > 0 && selectedRoute && (
           <Polyline
             coordinates={stationsRoutePolyline}
@@ -426,29 +474,25 @@ export default function CommuterHome() {
           />
         )}
 
-        {/* User to station route (blue line) */}
         {userToStationRoute && (
           <Polyline
             coordinates={userToStationRoute}
             strokeColor="#4285F4"
             strokeWidth={5}
-            lineDashPattern={[10, 5]}
           />
         )}
 
-        {/* User location marker */}
         {userLocation && (
           <Marker
             coordinate={userLocation}
-            title="Your Location"
+            title={usingTestLocation ? "Test Location (Manila)" : "Your Location"}
           >
-            <View style={styles.userMarker}>
+            <View style={[styles.userMarker, usingTestLocation && styles.testLocationMarker]}>
               <View style={styles.userMarkerInner} />
             </View>
           </Marker>
         )}
 
-        {/* Station markers */}
         {stations.map(station => (
           <Marker
             key={station.id}
@@ -462,7 +506,6 @@ export default function CommuterHome() {
           </Marker>
         ))}
 
-        {/* Active bus markers */}
         {activeBuses.map(bus => (
           <Marker
             key={bus.id}
@@ -476,10 +519,52 @@ export default function CommuterHome() {
         ))}
       </MapView>
 
+      {/* Nearest Station Modal */}
+      <Modal
+        visible={showStationModal}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setShowStationModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <TouchableOpacity
+              style={styles.modalCloseButton}
+              onPress={() => setShowStationModal(false)}
+            >
+              <Text style={styles.modalCloseText}>✕</Text>
+            </TouchableOpacity>
+
+            <Text style={styles.modalTitle}>The nearest station to you is...</Text>
+
+            <Text style={styles.modalStationName}>{nearestStationInfo?.name}</Text>
+
+            <View style={styles.modalDistanceContainer}>
+              <Image
+                source={require('../../assets/images/RUTA PH Images/Walking.png')}
+                style={styles.modalWalkingIcon}
+              />
+              <View>
+                <Text style={styles.modalDistanceLabel}>Distance</Text>
+                <Text style={styles.modalDistanceValue}>
+                  {nearestStationInfo?.distance ? Math.round(nearestStationInfo.distance) : 0} meters away
+                </Text>
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       {loadingRoute && (
         <View style={styles.loadingRouteIndicator}>
           <ActivityIndicator color="#9B59B6" size="small" />
           <Text style={styles.loadingRouteText}>Loading route...</Text>
+        </View>
+      )}
+
+      {usingTestLocation && (
+        <View style={styles.testLocationBadge}>
+          <Text style={styles.testLocationText}>Test Location Active</Text>
         </View>
       )}
 
@@ -519,6 +604,16 @@ export default function CommuterHome() {
           )}
         </View>
       </View>
+
+      <TouchableOpacity
+        style={styles.testLocationButton}
+        onPress={toggleTestLocation}
+        activeOpacity={0.8}
+      >
+        <Text style={styles.testLocationButtonText}>
+          {usingTestLocation ? '📍 Real' : '🧪 Test'}
+        </Text>
+      </TouchableOpacity>
 
       <View style={styles.bottomOverlay}>
         <View style={styles.floatingButtonContainer}>
@@ -592,6 +687,45 @@ const styles = StyleSheet.create({
     color: '#1E1E1E',
     fontWeight: '600',
   },
+  testLocationBadge: {
+    position: 'absolute',
+    top: 80,
+    alignSelf: 'center',
+    backgroundColor: 'rgba(251, 191, 36, 0.95)',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    elevation: 5,
+  },
+  testLocationText: {
+    fontSize: 13,
+    color: '#1E1E1E',
+    fontWeight: '700',
+  },
+  testLocationButton: {
+    position: 'absolute',
+    top: 80,
+    right: 16,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    elevation: 5,
+    zIndex: 99,
+  },
+  testLocationButtonText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#1E1E1E',
+  },
   topOverlay: {
     position: 'absolute',
     top: 0,
@@ -615,7 +749,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     borderWidth: 2,
-    borderColor: '#9B59B6',
+    borderColor: '#1E1E1E',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.15,
@@ -629,7 +763,7 @@ const styles = StyleSheet.create({
   },
   dropdownArrow: {
     fontSize: 12,
-    color: '#9B59B6',
+    color: '#1E1E1E',
   },
   dropdownMenu: {
     marginTop: 8,
@@ -662,7 +796,7 @@ const styles = StyleSheet.create({
     color: '#666666',
   },
   dropdownItemTextActive: {
-    color: '#9B59B6',
+    color: '#1E1E1E',
     fontWeight: '600',
   },
   bottomOverlay: {
@@ -718,6 +852,10 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: '#FFFFFF',
   },
+  testLocationMarker: {
+    backgroundColor: 'rgba(251, 191, 36, 0.3)',
+    borderColor: '#FCD34D',
+  },
   userMarkerInner: {
     width: 12,
     height: 12,
@@ -750,5 +888,76 @@ const styles = StyleSheet.create({
   },
   busMarkerText: {
     fontSize: 20,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+  },
+  modalContent: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 24,
+    width: '100%',
+    maxWidth: 400,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 8,
+  },
+  modalCloseButton: {
+    position: 'absolute',
+    top: 16,
+    right: 16,
+    width: 32,
+    height: 32,
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 1,
+  },
+  modalCloseText: {
+    fontSize: 24,
+    color: '#9CA3AF',
+    fontWeight: '300',
+  },
+  modalTitle: {
+    fontSize: 16,
+    color: '#6B7280',
+    marginBottom: 12,
+    fontWeight: '400',
+  },
+  modalStationName: {
+    fontSize: 24,
+    color: '#1E1E1E',
+    fontWeight: '700',
+    marginBottom: 24,
+    lineHeight: 32,
+  },
+  modalDistanceContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F9FAFB',
+    padding: 16,
+    borderRadius: 12,
+  },
+  modalWalkingIcon: {
+    width: 32,
+    height: 32,
+    marginRight: 16,
+    resizeMode: 'contain',
+  },
+  modalDistanceLabel: {
+    fontSize: 12,
+    color: '#9CA3AF',
+    marginBottom: 4,
+    fontWeight: '400',
+  },
+  modalDistanceValue: {
+    fontSize: 16,
+    color: '#1E1E1E',
+    fontWeight: '600',
   },
 });
