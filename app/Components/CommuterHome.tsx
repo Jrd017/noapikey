@@ -60,6 +60,12 @@ interface Coordinate {
   longitude: number;
 }
 
+interface RouteResult {
+  coordinates: Coordinate[];
+  distanceText?: string;
+  durationText?: string;
+}
+
 export default function CommuterHome() {
   const mapRef = useRef<MapView>(null);
 
@@ -77,7 +83,12 @@ export default function CommuterHome() {
   const [loadingRoute, setLoadingRoute] = useState(false);
   const [usingTestLocation, setUsingTestLocation] = useState(false);
   const [showStationModal, setShowStationModal] = useState(false);
-  const [nearestStationInfo, setNearestStationInfo] = useState<{name: string, distance: number} | null>(null);
+  const [nearestStationInfo, setNearestStationInfo] = useState<{
+    name: string;
+    distance: number;
+    distanceText?: string;
+    durationText?: string;
+  } | null>(null);
   const MAX_API_CALLS_PER_SESSION = 50;
 
   useEffect(() => {
@@ -112,10 +123,10 @@ export default function CommuterHome() {
           latitude: location.coords.latitude,
           longitude: location.coords.longitude
         };
-        
+
         // Check if user is far from Manila (more than 100km)
         const distanceFromManila = getDistance(userCoords, TEST_LOCATION);
-        
+
         if (distanceFromManila > 100000) {
           Alert.alert(
             'Location Warning',
@@ -160,7 +171,7 @@ export default function CommuterHome() {
       // Use test location
       setUserLocation(TEST_LOCATION);
       setUsingTestLocation(true);
-      
+
       // Center map on test location
       mapRef.current?.animateToRegion({
         latitude: TEST_LOCATION.latitude,
@@ -168,7 +179,7 @@ export default function CommuterHome() {
         latitudeDelta: 0.05,
         longitudeDelta: 0.05,
       }, 1000);
-      
+
       Alert.alert('Test Location', 'Now using test location in Manila');
     }
   };
@@ -294,50 +305,55 @@ export default function CommuterHome() {
     origin: Coordinate,
     destination: Coordinate,
     mode: 'driving' | 'walking' = 'walking'
-  ): Promise<Coordinate[]> => {
+  ): Promise<RouteResult> => {
     const cacheKey = `${mode}-${origin.latitude.toFixed(6)},${origin.longitude.toFixed(6)}-${destination.latitude.toFixed(6)},${destination.longitude.toFixed(6)}`;
-    
+
     if (routeCache.has(cacheKey)) {
       console.log('Using cached route');
-      return routeCache.get(cacheKey)!;
+      return { coordinates: routeCache.get(cacheKey)! };
     }
 
     if (apiCallCount >= MAX_API_CALLS_PER_SESSION) {
       console.warn('API call limit reached');
-      return [origin, destination];
+      return { coordinates: [origin, destination] };
     }
 
     try {
       const originStr = `${origin.latitude},${origin.longitude}`;
       const destinationStr = `${destination.latitude},${destination.longitude}`;
-      
+
       const url = `https://maps.googleapis.com/maps/api/directions/json?origin=${originStr}&destination=${destinationStr}&mode=${mode}&key=${GOOGLE_MAPS_API_KEY}`;
-      
+
       console.log(`Making API call ${apiCallCount + 1}/${MAX_API_CALLS_PER_SESSION}`);
       const response = await fetch(url);
       const data = await response.json();
 
       if (data.status === 'OK' && data.routes.length > 0) {
-        const encodedPolyline = data.routes[0].overview_polyline.points;
+        const route = data.routes[0];
+        const encodedPolyline = route.overview_polyline.points;
         const decodedRoute = decodePolyline(encodedPolyline);
-        
+
+        const leg = route.legs && route.legs.length > 0 ? route.legs[0] : null;
+        const distanceText = leg?.distance?.text;
+        const durationText = leg?.duration?.text;
+
         setRouteCache(prev => new Map(prev).set(cacheKey, decodedRoute));
         setApiCallCount(prev => prev + 1);
-        
+
         console.log('Route fetched and cached successfully');
-        return decodedRoute;
+        return { coordinates: decodedRoute, distanceText, durationText };
       } else {
         console.error('Directions API error:', data.status, data.error_message);
-        
+
         if (data.status === 'ZERO_RESULTS') {
           console.warn('No route found between points - likely too far apart');
         }
-        
-        return [origin, destination];
+
+        return { coordinates: [origin, destination] };
       }
     } catch (error) {
       console.error('Error fetching directions:', error);
-      return [origin, destination];
+      return { coordinates: [origin, destination] };
     }
   };
 
@@ -354,8 +370,9 @@ export default function CommuterHome() {
         const origin = stations[i].coordinates;
         const destination = stations[i + 1].coordinates;
 
-        const segmentRoute = await getDirectionsRoute(origin, destination, 'driving');
-        
+        const segmentResult = await getDirectionsRoute(origin, destination, 'driving');
+        const segmentRoute = segmentResult.coordinates;
+
         if (i === 0) {
           allCoordinates.push(...segmentRoute);
         } else {
@@ -398,7 +415,7 @@ export default function CommuterHome() {
 
       for (const station of stations) {
         const distance = getDistance(userLocation, station.coordinates);
-        
+
         if (distance < minDistance) {
           minDistance = distance;
           nearestStation = station;
@@ -413,13 +430,13 @@ export default function CommuterHome() {
 
         console.log('Nearest station found:', name, nearestStation.coordinates);
 
-        const routeCoordinates = await getDirectionsRoute(
+        const routeResult = await getDirectionsRoute(
           userLocation,
           nearestStation.coordinates,
           'walking'
         );
-        
-        setUserToStationRoute(routeCoordinates);
+
+        setUserToStationRoute(routeResult.coordinates);
 
         mapRef.current?.fitToCoordinates(
           [userLocation, nearestStation.coordinates],
@@ -430,11 +447,13 @@ export default function CommuterHome() {
         );
 
         console.log(`API Calls: ${apiCallCount}/${MAX_API_CALLS_PER_SESSION}`);
-        
+
         // Store station info and show custom modal
         setNearestStationInfo({
           name,
-          distance: minDistance
+          distance: minDistance,
+          distanceText: routeResult.distanceText,
+          durationText: routeResult.durationText,
         });
         setShowStationModal(true);
       }
@@ -518,6 +537,13 @@ export default function CommuterHome() {
           </Marker>
         ))}
       </MapView>
+
+      {/* Floating navigation info similar to Google Maps */}
+      {userToStationRoute && nearestStationInfo?.distanceText && (
+        <View style={styles.navigationInfoBox} pointerEvents="box-none">
+          <Text style={styles.navigationInfoText}>🚶 {nearestStationInfo.durationText ?? ''} • {nearestStationInfo.distanceText ?? ''}</Text>
+        </View>
+      )}
 
       {/* Nearest Station Modal */}
       <Modal
@@ -611,7 +637,7 @@ export default function CommuterHome() {
         activeOpacity={0.8}
       >
         <Text style={styles.testLocationButtonText}>
-          {usingTestLocation ? '📍 Real' : '🧪 Test'}
+          {usingTestLocation ? 'Real' : 'Test'}
         </Text>
       </TouchableOpacity>
 
@@ -959,5 +985,25 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: '#1E1E1E',
     fontWeight: '600',
+  },
+  navigationInfoBox: {
+    position: 'absolute',
+    top: 140,
+    alignSelf: 'center',
+    backgroundColor: 'white',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    elevation: 5,
+    zIndex: 999,
+  },
+  navigationInfoText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#1E1E1E',
   },
 });
