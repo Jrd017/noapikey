@@ -5,6 +5,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Animated,
+  Easing,
   Image,
   Modal,
   ScrollView,
@@ -12,7 +14,7 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
-  View
+  View,
 } from 'react-native';
 import MapView, { Marker, Polyline } from 'react-native-maps';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -64,10 +66,13 @@ interface RouteResult {
   coordinates: Coordinate[];
   distanceText?: string;
   durationText?: string;
+  distanceValue?: number; // meters
+  durationValue?: number; // seconds
 }
 
 export default function CommuterHome() {
   const mapRef = useRef<MapView>(null);
+  const watcherRef = useRef<Location.LocationSubscription | null>(null);
 
   const [selectedRoute, setSelectedRoute] = useState<Route | null>(null);
   const [routes, setRoutes] = useState<Route[]>([]);
@@ -83,17 +88,33 @@ export default function CommuterHome() {
   const [loadingRoute, setLoadingRoute] = useState(false);
   const [usingTestLocation, setUsingTestLocation] = useState(false);
   const [showStationModal, setShowStationModal] = useState(false);
+
+  // nearestStationInfo now holds both API texts and live numeric values
   const [nearestStationInfo, setNearestStationInfo] = useState<{
     name: string;
-    distance: number;
-    distanceText?: string;
-    durationText?: string;
+    distance: number; // straight-line meters (live)
+    distanceText?: string; // from directions API (initial)
+    durationText?: string; // from directions API (initial)
+    distanceValue?: number; // from directions API (meters)
+    durationValue?: number; // from directions API (seconds)
   } | null>(null);
+
+  // Keep the exact nearest station coordinates to compute live updates
+  const [nearestStationCoords, setNearestStationCoords] = useState<Coordinate | null>(null);
+
+  const overlayOpacity = useRef(new Animated.Value(0)).current;
   const MAX_API_CALLS_PER_SESSION = 50;
 
   useEffect(() => {
     loadRoutes();
-    requestLocationPermission();
+    requestLocationPermission(); // gets initial location & starts watcher
+    return () => {
+      // cleanup watcher on unmount
+      if (watcherRef.current) {
+        watcherRef.current.remove();
+        watcherRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -113,6 +134,70 @@ export default function CommuterHome() {
       setStationsRoutePolyline([]);
     }
   }, [stations]);
+
+  // --- LOCATION WATCHER START/STOP ---
+  const startLocationWatcher = async () => {
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        console.warn('Location permission not granted for watcher');
+        return;
+      }
+
+      // Avoid creating multiple watchers
+      if (watcherRef.current) return;
+
+      watcherRef.current = await Location.watchPositionAsync(
+        {
+          accuracy: Location.Accuracy.High,
+          distanceInterval: 10, // update every 10 meters
+          timeInterval: 2000,   // or every 2s
+        },
+        (loc) => {
+          const newLoc = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
+          setUserLocation(newLoc);
+
+          // If we have a target station, update live distance/duration estimate
+          if (nearestStationCoords) {
+            const straightMeters = getDistance(newLoc, nearestStationCoords);
+            // estimate walking speed: 80 meters per minute (~4.8 km/h)
+            const estMinutes = straightMeters / 80;
+            // update only numeric fields and computed texts (do not re-call Directions API to avoid quota)
+            setNearestStationInfo(prev => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                distance: straightMeters,
+                distanceText: `${(straightMeters / 1000).toFixed(2)} km`,
+                durationText: `${Math.max(1, Math.round(estMinutes))} min`
+              };
+            });
+            fadeOverlayIn();
+          }
+        }
+      );
+    } catch (error) {
+      console.error('startLocationWatcher error:', error);
+    }
+  };
+
+  const stopLocationWatcher = () => {
+    if (watcherRef.current) {
+      watcherRef.current.remove();
+      watcherRef.current = null;
+    }
+  };
+
+  const fadeOverlayIn = () => {
+    Animated.timing(overlayOpacity, {
+      toValue: 1,
+      duration: 300,
+      easing: Easing.out(Easing.ease),
+      useNativeDriver: true,
+    }).start();
+  };
+
+  // --- END WATCHER ---
 
   const requestLocationPermission = async () => {
     try {
@@ -138,20 +223,27 @@ export default function CommuterHome() {
                   setUserLocation(TEST_LOCATION);
                   setUsingTestLocation(true);
                   console.log('Using test location:', TEST_LOCATION);
+                  // stop real watcher if running
+                  stopLocationWatcher();
                 }
               },
               {
                 text: 'Use My Location',
-                onPress: () => {
+                onPress: async () => {
                   setUserLocation(userCoords);
                   setUsingTestLocation(false);
                   console.log('User location:', userCoords);
+                  // start live watcher
+                  await startLocationWatcher();
                 }
               }
             ]
           );
         } else {
           setUserLocation(userCoords);
+          setUsingTestLocation(false);
+          // start live watcher
+          await startLocationWatcher();
           console.log('User location:', userCoords);
         }
       } else {
@@ -169,6 +261,7 @@ export default function CommuterHome() {
       setUsingTestLocation(false);
     } else {
       // Use test location
+      stopLocationWatcher();
       setUserLocation(TEST_LOCATION);
       setUsingTestLocation(true);
 
@@ -225,7 +318,7 @@ export default function CommuterHome() {
           order: data.order,
           routeId: data.routeId
         };
-      }).filter(station => 
+      }).filter(station =>
         station.coordinates.latitude && station.coordinates.longitude
       ) as Station[];
       console.log('Stations loaded:', stationsData);
@@ -310,6 +403,7 @@ export default function CommuterHome() {
 
     if (routeCache.has(cacheKey)) {
       console.log('Using cached route');
+      // If cached, we don't have distance/duration numeric values cached here
       return { coordinates: routeCache.get(cacheKey)! };
     }
 
@@ -336,12 +430,14 @@ export default function CommuterHome() {
         const leg = route.legs && route.legs.length > 0 ? route.legs[0] : null;
         const distanceText = leg?.distance?.text;
         const durationText = leg?.duration?.text;
+        const distanceValue = leg?.distance?.value; // meters
+        const durationValue = leg?.duration?.value; // seconds
 
         setRouteCache(prev => new Map(prev).set(cacheKey, decodedRoute));
         setApiCallCount(prev => prev + 1);
 
         console.log('Route fetched and cached successfully');
-        return { coordinates: decodedRoute, distanceText, durationText };
+        return { coordinates: decodedRoute, distanceText, durationText, distanceValue, durationValue };
       } else {
         console.error('Directions API error:', data.status, data.error_message);
 
@@ -424,22 +520,24 @@ export default function CommuterHome() {
 
       if (nearestStation) {
         const {
-          coordinates: { latitude, longitude },
+          coordinates,
           name
         } = nearestStation;
 
-        console.log('Nearest station found:', name, nearestStation.coordinates);
+        console.log('Nearest station found:', name, coordinates);
 
+        // get Directions route once (polyline + API distance/duration)
         const routeResult = await getDirectionsRoute(
           userLocation,
-          nearestStation.coordinates,
+          coordinates,
           'walking'
         );
 
-        setUserToStationRoute(routeResult.coordinates);
+        setUserToStationRoute(routeResult.coordinates ?? [userLocation, coordinates]);
 
+        // Fit map
         mapRef.current?.fitToCoordinates(
-          [userLocation, nearestStation.coordinates],
+          [userLocation, coordinates],
           {
             edgePadding: { top: 150, right: 50, bottom: 150, left: 50 },
             animated: true,
@@ -448,13 +546,23 @@ export default function CommuterHome() {
 
         console.log(`API Calls: ${apiCallCount}/${MAX_API_CALLS_PER_SESSION}`);
 
-        // Store station info and show custom modal
+        // Store station coords for live updates (straight-line)
+        setNearestStationCoords(coordinates);
+
+        // Store initial nearestStationInfo - include numeric values if available
         setNearestStationInfo({
           name,
-          distance: minDistance,
+          distance: typeof routeResult.distanceValue === 'number' ? routeResult.distanceValue : minDistance,
           distanceText: routeResult.distanceText,
           durationText: routeResult.durationText,
+          distanceValue: routeResult.distanceValue,
+          durationValue: routeResult.durationValue
         });
+
+        // Ensure overlay visible
+        fadeOverlayIn();
+
+        // Show station modal (you currently show it; keep behavior)
         setShowStationModal(true);
       }
     } catch (error) {
@@ -469,6 +577,11 @@ export default function CommuterHome() {
     setSelectedRoute(route);
     setDropdownVisible(false);
     setUserToStationRoute(null);
+    // clear any previous nearest station navigation state
+    setNearestStationInfo(null);
+    setNearestStationCoords(null);
+    // overlay will hide when no nearestStationInfo
+    overlayOpacity.setValue(0);
   };
 
   return (
@@ -484,6 +597,7 @@ export default function CommuterHome() {
           latitudeDelta: 0.0922,
           longitudeDelta: 0.0421,
         }}
+        showsUserLocation={true}
       >
         {stationsRoutePolyline.length > 0 && selectedRoute && (
           <Polyline
@@ -538,11 +652,21 @@ export default function CommuterHome() {
         ))}
       </MapView>
 
-      {/* Floating navigation info similar to Google Maps */}
-      {userToStationRoute && nearestStationInfo?.distanceText && (
-        <View style={styles.navigationInfoBox} pointerEvents="box-none">
-          <Text style={styles.navigationInfoText}>🚶 {nearestStationInfo.durationText ?? ''} • {nearestStationInfo.distanceText ?? ''}</Text>
-        </View>
+      {/* Floating navigation info on the map (top center) */}
+      {nearestStationInfo && (
+        <Animated.View style={[styles.navigationInfoBox, { opacity: overlayOpacity }]} pointerEvents="box-none">
+          <Image
+            source={require('../../assets/images/RUTA PH Images/Walking.png')}
+            style={styles.modalWalkingIcon}
+          />
+          <View>
+            <Text style={styles.navigationInfoText}>
+              {nearestStationInfo.durationText ?? `${Math.max(1, Math.round((nearestStationInfo.distance ?? 0) / 80))} min`}
+              {'  •  '}
+              {nearestStationInfo.distanceText ?? `${((nearestStationInfo.distance ?? 0) / 1000).toFixed(2)} km`}
+            </Text>
+          </View>
+        </Animated.View>
       )}
 
       {/* Nearest Station Modal */}
@@ -1000,6 +1124,8 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
     elevation: 5,
     zIndex: 999,
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   navigationInfoText: {
     fontSize: 14,
