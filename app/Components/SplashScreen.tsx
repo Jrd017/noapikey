@@ -1,3 +1,4 @@
+//SplashScreen
 import React, { useEffect } from 'react';
 import {
   Animated,

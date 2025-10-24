@@ -1,3 +1,4 @@
+//index
 import React, { useState } from 'react';
 import OpeningScreen from './Components/OpeningScreen';
 import SplashScreen from './Components/SplashScreen';

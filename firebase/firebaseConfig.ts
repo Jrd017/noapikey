@@ -8,7 +8,7 @@ import { getFirestore } from 'firebase/firestore';
 
 
 const firebaseConfig = {
-  apiKey: "AIzaSyBfcWzulouby2Ax6bgB0xtQstwiJhb6pqI",
+  apiKey:"*******",
   authDomain: "finalruta-ph.firebaseapp.com",
   projectId: "finalruta-ph",
   storageBucket: "finalruta-ph.firebasestorage.app",
